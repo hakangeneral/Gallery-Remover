@@ -1,0 +1,80 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.3'
+          channel: stable
+          cache: true
+
+      - name: Android proje iskeletini oluştur
+        run: |
+          cp lib/main.dart /tmp/main.dart
+          flutter create --project-name galeri_temizle --org com.hakan --platforms=android .
+          cp /tmp/main.dart lib/main.dart
+          flutter pub add photo_manager
+          flutter pub get
+
+      - name: SDK ve NDK sürümlerini ayarla
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          kts = pathlib.Path('android/app/build.gradle.kts')
+          gro = pathlib.Path('android/app/build.gradle')
+          f = kts if kts.exists() else gro
+          s = f.read_text(encoding='utf-8')
+          s = re.sub(r'compileSdk\s*=?\s*[^\n]+', 'compileSdk = 36' if kts.exists() else 'compileSdk 36', s, count=1)
+          s = re.sub(r'ndkVersion\s*=?\s*[^\n]+', 'ndkVersion = "27.0.12077973"' if kts.exists() else 'ndkVersion "27.0.12077973"', s, count=1)
+          if 'ndkVersion' not in s:
+              s = re.sub(r'(android\s*\{)', r'\1\n    ndkVersion = "27.0.12077973"' if kts.exists() else r'\1\n    ndkVersion "27.0.12077973"', s, count=1)
+          f.write_text(s, encoding='utf-8')
+          print('Güncellendi:', f)
+          PY
+          echo 'android.suppressUnsupportedCompileSdk=36' >> android/gradle.properties
+          grep -n -E "compileSdk|ndkVersion" android/app/build.gradle* || true
+
+      - name: Galeri izinlerini ekle
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          if ! grep -q '<application' "$MANIFEST"; then
+            echo "AndroidManifest.xml içinde <application bulunamadı"; cat "$MANIFEST"; exit 1
+          fi
+          python3 - "$MANIFEST" <<'PY'
+          import sys, re
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8').read()
+          perms = (
+              '    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n'
+          )
+          s = s.replace('<application', perms + '    <application', 1)
+          s = re.sub(r'android:label="[^"]*"', 'android:label="Galeri Temizle"', s, count=1)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          grep -c 'uses-permission' "$MANIFEST"
+
+      - name: APK derle
+        run: flutter build apk --release --verbose
+        timeout-minutes: 40
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: galeri-temizle-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
